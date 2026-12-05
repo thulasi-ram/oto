@@ -193,9 +193,9 @@ INSERT INTO notification_policies (
   id, org_id, name, priority, enabled, matchers, reasons, channel_ids,
   throttle, subject_kinds, digest_window_s, digest_floor,
   count_min, count_window_s,
-  template_id, digest_investigator_id,
+  template_id, digest_investigator_id, digest_delivery,
   created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,$16,$16)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$17,$18,$16,$16)
 RETURNING id`
 
 // CreatePolicy writes one routing rule.
@@ -250,6 +250,12 @@ func (r *ConfigRepository) CreatePolicy(
 	if newID == uuid.Nil {
 		newID = id.New()
 	}
+	// The column is NOT NULL with a default (00113), so "not asked" is written as the
+	// default rather than as a NULL the column cannot take.
+	delivery := domain.DigestThreadReply
+	if in.DigestDelivery != nil {
+		delivery = *in.DigestDelivery
+	}
 
 	var stored uuid.UUID
 	err = r.db(ctx).QueryRow(ctx, insertPolicySQL,
@@ -266,6 +272,7 @@ func (r *ConfigRepository) CreatePolicy(
 		r.clock.Now().UTC(),
 		// NULL is "no Investigator asked" (00102): the built-in digest body.
 		in.DigestInvestigatorID,
+		string(delivery),
 	).Scan(&stored)
 	if err != nil {
 		return domain.Policy{}, mapErr(err, "policy_not_found", "create a notification policy")
@@ -303,6 +310,15 @@ UPDATE notification_policies SET
     -- A CASE for the template's reason: clearing it (00102) is how an operator puts a
     -- policy's digest back on the built-in body.
     digest_investigator_id = CASE WHEN $23 THEN $24 ELSE digest_investigator_id END,
+    -- The column is NOT NULL (00113), so a nil parameter means "leave it alone" — but
+    -- "it" is the value the policy reads as. A row left with no window holds
+    -- 'thread_reply', and a row release N-1 left with 'new_message' and no window
+    -- (which reads back as 'thread_reply') is stored as what it read as, so a
+    -- later edit that sets a window cannot bring the stale value back unasked.
+    digest_delivery = CASE
+        WHEN (CASE WHEN $11 THEN $12 ELSE digest_window_s END) IS NULL THEN 'thread_reply'
+        ELSE COALESCE($25, CASE WHEN digest_window_s IS NULL THEN 'thread_reply' ELSE digest_delivery END)
+    END,
     updated_at  = GREATEST(updated_at, $22)
  WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL
 RETURNING id`
@@ -357,6 +373,7 @@ func (r *ConfigRepository) UpdatePolicy(
 		templateVal *uuid.UUID
 		setInvestig bool
 		investigVal *uuid.UUID
+		delivery    *string
 	)
 	if p.Matchers != nil {
 		b, err := encodeMatchers(*p.Matchers)
@@ -419,6 +436,10 @@ func (r *ConfigRepository) UpdatePolicy(
 		setInvestig = true
 		investigVal = *p.DigestInvestigatorID
 	}
+	if p.DigestDelivery != nil {
+		v := string(*p.DigestDelivery)
+		delivery = &v
+	}
 
 	var stored uuid.UUID
 	err := r.db(ctx).QueryRow(ctx, updatePolicySQL,
@@ -430,6 +451,7 @@ func (r *ConfigRepository) UpdatePolicy(
 		setTemplate, templateVal,
 		r.clock.Now().UTC(),
 		setInvestig, investigVal,
+		delivery,
 	).Scan(&stored)
 	if err != nil {
 		return domain.Policy{}, mapErr(err, "policy_not_found", "notification policy")

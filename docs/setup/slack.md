@@ -414,7 +414,12 @@ Two things are actually actionable, and both are opt-in:
   supported replacement for what flap damping was reaching for (git-bug `7570090`,
   [ADR 0044](../adr/0044-a-count-condition-is-a-silence-the-operator-asked-for.md)).
   It binds to Cases.
-- A **digest** (`digest_window_s`), which collapses a window into one message.
+- A **digest** (`digest_window_s`), which collapses a window into one message. By
+  default the first window starts a thread and every later window is a reply in it;
+  set the policy's `digest_delivery` to `new_message` ("As a new message" in the
+  policy editor) to post every window as its own message in the channel instead —
+  the better fit for a window of hours, whose replies would otherwise sit deep in
+  one long thread ([ADR 0058](../adr/0058-a-digest-window-may-be-its-own-message.md)).
 
 Then check your Alertmanager `group_by` in [tuning.md](tuning.md): oto reports what
 it is sent, so a source fanning one event into many alerts is fixed at the source.

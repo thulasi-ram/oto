@@ -44,13 +44,15 @@ type policyRow struct {
 	templateID       *uuid.UUID
 	// digestInvestigatorID is `digest_investigator_id` (00102): NULL for none.
 	digestInvestigatorID *uuid.UUID
-	createdAt            time.Time
-	updatedAt            time.Time
-	deletedAt            *time.Time
+	// digestDelivery is `digest_delivery` (00113): never NULL.
+	digestDelivery string
+	createdAt      time.Time
+	updatedAt      time.Time
+	deletedAt      *time.Time
 }
 
 // scanInto is the ONE argument list for `policyColumns`, and it exists because
-// there are now four queries in this file reading the same seventeen columns.
+// there are now four queries in this file reading the same twenty columns.
 //
 // ⚠️ THE DUPLICATION IT REPLACED WAS A LIVE HAZARD, not a style problem. Each
 // query spelled its own `Scan(&row.a, &row.b, …)` in the column order, so adding
@@ -67,6 +69,7 @@ func (r *policyRow) scanInto() []any {
 		&r.countMin, &r.countWindowSecs,
 		&r.templateID,
 		&r.digestInvestigatorID,
+		&r.digestDelivery,
 		&r.createdAt, &r.updatedAt, &r.deletedAt,
 	}
 }
@@ -139,6 +142,16 @@ func (r policyRow) toDomain() (domain.Policy, error) {
 	if r.digestInvestigatorID != nil {
 		p.Digest.InvestigatorID = *r.digestInvestigatorID
 	}
+	// ⚠️ A POLICY WITH NO WINDOW READS BACK AS `thread_reply`, WHATEVER THE COLUMN SAYS.
+	// Release N-1 knows nothing of `digest_delivery` (00113), so its PATCH that turns a
+	// digest off leaves `new_message` behind on a row with no window. Read literally, that
+	// row would fail `Policy.Validate` on every later edit that did not name the field —
+	// a policy nobody could rename. With no window the column says nothing, so the
+	// default is the honest reading, and the next write stores it.
+	p.Digest.Delivery = domain.DigestDelivery(r.digestDelivery)
+	if r.digestWindowSecs == nil {
+		p.Digest.Delivery = domain.DigestThreadReply
+	}
 
 	// NULL on either half means "no count condition", the shipped default and the
 	// state of every row written before migration 00072. `policies_count_pair_ck`
@@ -177,6 +190,7 @@ const policyColumns = `
   count_min, count_window_s,
   template_id,
   digest_investigator_id,
+  digest_delivery,
   created_at, updated_at, deleted_at`
 
 const listLivePoliciesSQL = `

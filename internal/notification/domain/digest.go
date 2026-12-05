@@ -83,6 +83,49 @@ type Digest struct {
 	// §2). `Clears` above is the whole of that question; this field only changes what a
 	// digest that is being sent says.
 	InvestigatorID uuid.UUID
+	// Delivery is `digest_delivery` (migration 00113, ADR 0058): how each window is
+	// posted. The zero value is `DigestThreadReply`, the column's default and what
+	// every policy written before 00113 does.
+	//
+	// ⛔ IT DECIDES WHERE A WINDOW LANDS, NEVER WHETHER IT IS SENT. `Clears` is the
+	// whole of that question, exactly as it is for `InvestigatorID`.
+	Delivery DigestDelivery
+}
+
+// DigestDelivery is how the windows of one policy's digest are posted (migration
+// 00113, ADR 0058).
+type DigestDelivery string
+
+const (
+	// DigestThreadReply opens the policy's conversation with the first window and
+	// replies into it once per window — the behaviour that shipped with migration
+	// 00058, and the default.
+	DigestThreadReply DigestDelivery = "thread_reply"
+	// DigestNewMessage posts every window as its own top-level message: `post_root`
+	// with no thread, so no conversation is kept for the policy at all.
+	//
+	// ⛔ NOT A BROADCAST AND NOT AN AMEND. A broadcast reply is a thread reply that
+	// is also copied to the channel, and a digest never broadcasts (ADR 0020);
+	// an amend would overwrite the last window's summary, and a digest is never
+	// amended. This is a fresh message per window and nothing else.
+	DigestNewMessage DigestDelivery = "new_message"
+)
+
+// Valid reports whether d is one of the two values `policies_digest_delivery_ck`
+// admits. The empty
+// value is NOT valid here: it is the domain's spelling of the default, and a
+// caller that means the default names `DigestThreadReply`.
+func (d DigestDelivery) Valid() bool {
+	return d == DigestThreadReply || d == DigestNewMessage
+}
+
+// DeliveryOrDefault is `Delivery` with the zero value spelled as the default, which
+// is what the column and the wire carry.
+func (d Digest) DeliveryOrDefault() DigestDelivery {
+	if d.Delivery == "" {
+		return DigestThreadReply
+	}
+	return d.Delivery
 }
 
 // Enabled reports whether this policy digests at all.

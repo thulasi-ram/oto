@@ -1635,6 +1635,8 @@ export const ThrottleDTOSchema = v.looseObject({
   ),
 });
 
+export const DigestDeliverySchema = v.picklist(["thread_reply", "new_message"]);
+
 export const PolicyDTOSchema = v.looseObject({
   "id": UuidSchema,
   "name": v.pipe(
@@ -1697,6 +1699,7 @@ export const PolicyDTOSchema = v.looseObject({
     v.maxValue(10000),
   ))),
   "digest_investigator_id": v.exactOptional(UuidSchema),
+  "digest_delivery": DigestDeliverySchema,
   "created_at": TimestampSchema,
   "updated_at": TimestampSchema,
 });
@@ -3154,6 +3157,7 @@ export const CreatePolicyRequestSchema = v.strictObject({
     v.maxValue(10000),
   )),
   "digest_investigator_id": v.exactOptional(UuidSchema),
+  "digest_delivery": v.exactOptional(DigestDeliverySchema),
 });
 
 export const UpdatePolicyRequestSchema = v.pipe(
@@ -3201,6 +3205,7 @@ export const UpdatePolicyRequestSchema = v.pipe(
       v.maxValue(10000),
     ))),
     "digest_investigator_id": v.exactOptional(v.nullable(UuidSchema)),
+    "digest_delivery": v.exactOptional(DigestDeliverySchema),
     "subject_kinds": v.exactOptional(v.pipe(
       v.array(v.picklist(["alert", "case", "digest", "incident"])),
       v.maxLength(4),

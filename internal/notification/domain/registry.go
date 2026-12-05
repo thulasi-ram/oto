@@ -90,6 +90,9 @@ type PolicyDraft struct {
 	// DigestInvestigatorID is `digest_investigator_id` (migration 00102): the
 	// Investigator the policy asks to summarise its digest windows. Nil is none.
 	DigestInvestigatorID *uuid.UUID
+	// DigestDelivery is `digest_delivery` (migration 00113): how each window is
+	// posted. Nil takes the column default, `thread_reply`.
+	DigestDelivery *DigestDelivery
 }
 
 // PolicyPatch is the partial update.
@@ -116,6 +119,10 @@ type PolicyPatch struct {
 	// are: a pointer to nil CLEARS it, which puts the policy's digest back on the
 	// built-in body.
 	DigestInvestigatorID **uuid.UUID
+	// DigestDelivery is a SINGLE pointer, for the reason Subjects below is: the
+	// column is `NOT NULL DEFAULT 'thread_reply'`, so there is no NULL to set and
+	// `thread_reply` is how an operator puts the replies back.
+	DigestDelivery *DigestDelivery
 
 	// Subjects is a SINGLE pointer where its neighbours are double, and the
 	// asymmetry is the column's rather than an oversight. `subject_kinds` is
@@ -154,6 +161,10 @@ type PolicyPatch struct {
 // it off at all (review B4). An Investigator summarises a digest's windows; with no window
 // there is nothing for it to summarise, so dropping it is the only reading of the request.
 //
+// ⭐ AND IT PUTS THE DIGEST'S DELIVERY BACK ON `thread_reply`, for the same reason
+// (ADR 0058): `new_message` says how each window is posted, so with no window it says
+// nothing, and `Policy.Validate` refuses it.
+//
 // ⚠️ ONLY WHEN THE FIELD IS ABSENT. A patch that clears the window AND names an
 // Investigator in the same breath is a contradiction the caller wrote, and it is still
 // refused by ValidateAgainst — this never overrides what a request said, only fills in
@@ -162,6 +173,10 @@ func (p PolicyPatch) WithImpliedClears() PolicyPatch {
 	if p.DigestWindow != nil && *p.DigestWindow == nil && p.DigestInvestigatorID == nil {
 		var none *uuid.UUID
 		p.DigestInvestigatorID = &none
+	}
+	if p.DigestWindow != nil && *p.DigestWindow == nil && p.DigestDelivery == nil {
+		def := DigestThreadReply
+		p.DigestDelivery = &def
 	}
 	return p
 }
@@ -172,6 +187,7 @@ func (p PolicyPatch) IsEmpty() bool {
 		p.Matchers == nil && p.Reasons == nil && p.ChannelIDs == nil &&
 		p.Throttle == nil &&
 		p.DigestWindow == nil && p.DigestFloor == nil && p.DigestInvestigatorID == nil &&
+		p.DigestDelivery == nil &&
 		p.Subjects == nil && p.CountMin == nil && p.CountWindow == nil &&
 		p.TemplateID == nil
 }
@@ -245,6 +261,9 @@ func (p PolicyPatch) ValidateAgainst(existing Policy) error {
 		} else {
 			merged.Digest.InvestigatorID = uuid.Nil
 		}
+	}
+	if p.DigestDelivery != nil {
+		merged.Digest.Delivery = *p.DigestDelivery
 	}
 	// ⭐ AND THE SUBJECT BINDING IS THE STRONGEST CASE YET FOR MERGING RATHER THAN
 	// VALIDATING THE PATCH. It is cross-checked against BOTH of the other two axes:

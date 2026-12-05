@@ -51,6 +51,7 @@ export type DeliveryErrorClass = S["DeliveryErrorClass"];
 export type ChannelType = S["ChannelType"];
 export type RendererId = S["RendererId"];
 export type Verbosity = S["Verbosity"];
+export type DigestDelivery = S["DigestDelivery"];
 export type ChannelHealthStatus = S["ChannelHealthStatus"];
 export type SourceKind = S["SourceKind"];
 export type SourceHealthStatus = S["SourceHealthStatus"];

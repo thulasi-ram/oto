@@ -99,7 +99,7 @@ These names are binding on Go types, table names, JSON fields, API paths and UI 
 | **NotificationPolicy** | `notification.Policy` | `notification_policies` | matchers → channels → reasons. Decides *whether* and *where*. |
 | **Notification** | `notification.Notification` | `notifications` | **The channel-agnostic intent to communicate one fact about one subject.** Idempotent. |
 | **NotificationDelivery** | `notification.Delivery` | `notification_deliveries` | **One materialisation of a Notification on one Channel.** Owns retry state, provider ids, thread sequence, rendered bytes. |
-| **Conversation** | `notification.ConversationKind` + id | *(the pair `(conversation_kind, conversation_id)` on `notifications`)* | What a `channel_threads` row is *about*: a **Case** or a **digest**. A conversation holds exactly **one Case** — a new Case always means a new thread — and a digest's conversation is keyed by the **policy** that asked for it, one per policy per channel. It is what **decides which facts share a message**, and that decision belongs to the `notification` layer, not to a stored grouping row (git-bug `7570090`, migration `00069`). It is **not** an Incident: an Incident is a set of Cases (ADR 0052), and a conversation is about one Case or one digest — unless the Incident's Correlator says its Incidents are conversations, which ADR 0052 §6 admits as a third `conversation_kind`, `incident` (migrations `00084`, `00087`): a fact about a member Case evaluated after its membership exists posts into the Incident's thread; nothing is held back and nothing already posted moves. |
+| **Conversation** | `notification.ConversationKind` + id | *(the pair `(conversation_kind, conversation_id)` on `notifications`)* | What a `channel_threads` row is *about*: a **Case** or a **digest**. A conversation holds exactly **one Case** — a new Case always means a new thread — and a digest's conversation is keyed by the **policy** that asked for it, one per policy per channel — unless the policy posts every window as a new message (`digest_delivery = 'new_message'`, ADR 0058), when no thread is kept for it. It is what **decides which facts share a message**, and that decision belongs to the `notification` layer, not to a stored grouping row (git-bug `7570090`, migration `00069`). It is **not** an Incident: an Incident is a set of Cases (ADR 0052), and a conversation is about one Case or one digest — unless the Incident's Correlator says its Incidents are conversations, which ADR 0052 §6 admits as a third `conversation_kind`, `incident` (migrations `00084`, `00087`): a fact about a member Case evaluated after its membership exists posts into the Incident's thread; nothing is held back and nothing already posted moves. |
 | **ChannelThread** | `notification.Thread` | `channel_threads` | Persisted binding of a **Conversation** to a provider conversation anchor (Slack `channel_id` + root `ts`). |
 | **Silence** | `silences.Silence` | `silences` | A **read-only mirror** of an Alertmanager silence. |
 | **UIEvent** | `streaming.UIEvent` | `ui_events` | A monotonic, replayable envelope for the SSE stream. |
@@ -2214,6 +2214,13 @@ CREATE TABLE notification_policies (
   -- column alone); `policies_digest_investigator_ck` requires `digest_window_s`. A PATCH that clears
   -- `digest_window_s` and does not mention this column clears it too.
   digest_investigator_id UUID,
+  -- 00113 (ADR 0058). HOW EACH DIGEST WINDOW IS POSTED: `thread_reply`, the default and every row
+  -- written before 00113, opens the policy's conversation with the first window and replies into it
+  -- once per window; `new_message` posts every window as its own top-level message, with no thread.
+  -- Never an amend, never a broadcast. ⛔ NO CHECK TIES IT TO `digest_window_s`: release N-1 cannot see
+  -- it and clears windows without resetting it, so the tie is `Policy.Validate`'s (`new_message` needs
+  -- a window; clearing the window resets it) and a row with no window reads back as `thread_reply`.
+  digest_delivery TEXT NOT NULL DEFAULT 'thread_reply',
   -- no DEFAULT now() (§D conventions); `ConfigRepository.CreatePolicy`/`UpdatePolicy`/
   -- `SoftDeletePolicy` stamp them.
   created_at    TIMESTAMPTZ NOT NULL,
@@ -2280,6 +2287,7 @@ CREATE TABLE notification_policies (
   CONSTRAINT policies_digest_investigator_fk FOREIGN KEY (org_id, digest_investigator_id)
     REFERENCES investigators (org_id, id) ON DELETE SET NULL (digest_investigator_id),
   CONSTRAINT policies_digest_investigator_ck CHECK (digest_investigator_id IS NULL OR digest_window_s IS NOT NULL),
+  CONSTRAINT policies_digest_delivery_ck CHECK (digest_delivery IN ('thread_reply', 'new_message')),
   CONSTRAINT policies_time_ck     CHECK (updated_at >= created_at)
 );
 CREATE INDEX policies_eval_idx ON notification_policies (org_id, priority)
@@ -2404,6 +2412,12 @@ CREATE TABLE notifications (
   -- waits for a Finding and is never amended with a later one; the webhook envelope carries it as
   -- `digest.finding`.
   digest_finding  JSONB,
+  -- 00112 (ADR 0057). This digest's Cases tallied by `alertname`, COPIED when the digest was sent
+  -- from the same matched set `digest_count` counts: `{"top": [{"alertname", "cases",
+  -- "namespaces", "more_namespaces"}], "more", "more_cases"}`, at most 15 names by cases
+  -- descending and 5 namespaces each. NULL on every other subject and on a digest written before
+  -- 00112. Never recomputed; the webhook envelope carries it as `digest.alertnames`.
+  digest_alertnames JSONB,
   -- 00104 (ADR 0054 §2). The Remedy transition a `remedy_*` Incident fact declares, COPIED in the
   -- transaction that made it. Set exactly on the six `remedy_*` reasons; never re-read.
   remedy          JSONB,
@@ -2462,6 +2476,8 @@ CREATE TABLE notifications (
                                                    -- carrying it still render.
   CONSTRAINT notifications_digest_finding_ck CHECK (
     digest_finding IS NULL OR (subject_kind = 'digest' AND jsonb_typeof(digest_finding) = 'object')),
+  CONSTRAINT notifications_digest_alertnames_ck CHECK (
+    digest_alertnames IS NULL OR (subject_kind = 'digest' AND jsonb_typeof(digest_alertnames) = 'object')),
   CONSTRAINT notifications_remedy_ck CHECK (
     (reason IN ('remedy_proposed','remedy_approved','remedy_declined','remedy_expired',
                 'remedy_executed','remedy_failed')) = (remedy IS NOT NULL)
@@ -4967,11 +4983,11 @@ Alertmanager's wire `notification_reason` (AM ≥ 0.32.0) maps to an oto `Reason
 | `comment` | `thread_reply` only | always |
 | `snoozed` | `update_root` + `thread_reply` | **always — exempt from snooze suppression (§B.8.4)** |
 | `unsnoozed` | `update_root` + `thread_reply` | **always — exempt from snooze suppression (§B.8.4)** |
-| `digest` ※ | `post_root` (or `update_root` if the policy's digest thread already exists) + `thread_reply` | reply at `all` |
+| `digest` ※ | `post_root` for the first window, then `thread_reply` once per window; **`post_root` every window, with no thread, when the policy's `digest_delivery` is `new_message`** (ADR 0058). **Never `update_root`**, never `broadcast_reply` | reply at `all` |
 
 **⛔ THE `storm` ROW WAS HERE AND IS DELETED.** ADR 0042 removed storm damping and migration `00060` removed the Reason: `notifications_reason_ck` admits eighteen values and `storm` is not one of them, so no row can spell it and nothing can render it. It does not keep `refired`'s treatment, because `refired`'s CHECK still admits it and `storm`'s no longer does.
 
-**※ `digest` is the fifteenth Reason and the only one NO TRANSITION PRODUCES** (migration 00058; fifteen is `len(AllReasons())` and moves with the enum — nineteen at 00058, eighteen when 00060 dropped `storm`, seventeen at 00067, fifteen when 00069 dropped `new_alerts` and `some_resolved`). It is minted by the `notify.digest` tick: at the top of a policy's window the evaluator counts the Cases that OPENED inside it, and if the count clears the policy's floor it says so once. It has no Alertmanager equivalent because nothing happened — which is why it is in this table and not the one above. It is the one Reason whose conversation is **not a Case**: a digest spans many Cases, so it opens its own conversation keyed by its policy — `conversation_kind = 'digest'`, `conversation_id = notification_policies.id` (`notifications_convkind_ck`, §D.8). It was described here as *"the one Reason with no `group_id`"*, and `group_id` is dropped (git-bug `7570090`). It is **not a damper** — a policy carrying a window sends the digest IN ADDITION to everything else it routes, and suppresses nothing.
+**※ `digest` is the fifteenth Reason and the only one NO TRANSITION PRODUCES** (migration 00058; fifteen is `len(AllReasons())` and moves with the enum — nineteen at 00058, eighteen when 00060 dropped `storm`, seventeen at 00067, fifteen when 00069 dropped `new_alerts` and `some_resolved`). It is minted by the `notify.digest` tick: at the top of a policy's window the evaluator counts the Cases that OPENED inside it, and if the count clears the policy's floor it says so once. It has no Alertmanager equivalent because nothing happened — which is why it is in this table and not the one above. It is the one Reason whose conversation is **not a Case**: a digest spans many Cases, so it opens its own conversation keyed by its policy — `conversation_kind = 'digest'`, `conversation_id = notification_policies.id` (`notifications_convkind_ck`, §D.8). How each window is posted is the policy's `digest_delivery` (migration `00113`, ADR 0058): `thread_reply`, the default, replies into that conversation once per window; `new_message` posts every window as its own top-level message and keeps no `channel_threads` row for it, so its delivery carries a NULL thread as a webhook's does. It was described here as *"the one Reason with no `group_id`"*, and `group_id` is dropped (git-bug `7570090`). It is **not a damper** — a policy carrying a window sends the digest IN ADDITION to everything else it routes, and suppresses nothing.
 
 **† `refired` is retained but unreachable** — nothing has produced it since ADR 0040 retired T8, and a
 re-fire is delivered as `fired`. The row stays because stored notifications carry the value and must

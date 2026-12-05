@@ -946,5 +946,23 @@ func (p Policy) validateDigest() []errs.Violation {
 		})
 	}
 
+	// `policies_digest_delivery_ck` (00113) is the vocabulary; the tie to the window is
+	// this function's alone, because a CHECK carrying it would refuse release N-1's
+	// ordinary "turn the digest off" (see the migration). A PATCH that clears the window
+	// and does not mention the delivery never reaches the second arm:
+	// PolicyPatch.WithImpliedClears resets it.
+	switch d := p.Digest.Delivery; {
+	case d != "" && !d.Valid():
+		v = append(v, errs.Violation{
+			Field: "digest_delivery", Code: "enum",
+			Message: "a digest is delivered as thread_reply or new_message",
+		})
+	case d == DigestNewMessage && p.Digest.Window == 0:
+		v = append(v, errs.Violation{
+			Field: "digest_delivery", Code: "incomplete",
+			Message: "new_message says how each digest window is posted, so it needs a digest window",
+		})
+	}
+
 	return v
 }

@@ -212,7 +212,8 @@ kinds: `case` (id = an `alert_cases.id`) and `digest` (id = a `notification_poli
 *Keyed by* that pair. It decides which facts share a message and holds exactly **one** Case — a new
 Case always means a new thread — while a digest's conversation is keyed by the policy that asked for
 it, one per policy per channel (ADR 0045, "A case is a conversation and a thread per alert is
-accepted"; migrations 00064, 00069).
+accepted"; migrations 00064, 00069). A digest policy whose `digest_delivery` is `new_message` keeps
+no thread at all: every window is its own top-level message (ADR 0058, migration 00113).
 *Commonly wrong:* reading it as a correlation or an incident. Correlation is deferred and would need
 a stated algorithm; incidents are permanently out of scope.
 
@@ -226,8 +227,10 @@ card.
 root recovers it.
 
 **Digest** — a policy's windowed summary: over the last N seconds, this many Cases opened matching
-me, sent in *addition* to whatever else the policy routes.
-*Keyed by* a Conversation of kind `digest` with the policy's id (migrations 00058, 00070).
+me, and these alert names they were, sent in *addition* to whatever else the policy routes.
+*Keyed by* a Conversation of kind `digest` with the policy's id (migrations 00058, 00070; the
+alert-name tally is 00112, ADR 0057). Its windows are replies in one thread per channel by default,
+or each its own message when the policy's `digest_delivery` is `new_message` (00113, ADR 0058).
 *Commonly wrong:* reading it as a throttle or a damper. A `throttle` records that it withheld a fact;
 a digest withholds none. oto does not decide to be quiet about a firing.
 

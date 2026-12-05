@@ -568,9 +568,9 @@ func coveredSpanOf(
 //     than a cap.
 //   - THE §H.6 MODE TABLE. `PlanFor` answers "does this transition surface in this
 //     channel, and as an amend or a reply", and a digest is not a transition. Its
-//     mode rule is two lines — OPEN THE CONVERSATION ONCE, THEN REPLY TO IT ONCE PER
-//     WINDOW — and it is stated in `digestModes`, in notify.go beside the table it
-//     replaces.
+//     mode rule is short — OPEN THE CONVERSATION ONCE, THEN REPLY TO IT ONCE PER
+//     WINDOW, unless the policy asked for a NEW MESSAGE PER WINDOW (ADR 0058) — and it
+//     is stated in `digestModes`, in notify.go beside the table it replaces.
 //
 // What it DOES share is everything that makes a Notification a Notification: the
 // §C.7 idempotency key, the `notifications` row, the per-channel `notification_
@@ -738,7 +738,7 @@ func (s *DigestService) emit(
 
 		dests := make([]destination, 0, len(live))
 		for _, c := range live {
-			dests = append(dests, destination{channel: c})
+			dests = append(dests, destination{channel: c, digestDelivery: p.Digest.DeliveryOrDefault()})
 		}
 		if _, err := s.notifier.fanOut(ctx, scope, stored, dests, n.CreatedAt); err != nil {
 			return err

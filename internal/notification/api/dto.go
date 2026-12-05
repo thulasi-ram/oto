@@ -120,6 +120,13 @@ type PolicyDTO struct {
 	// the Investigator this policy asked to summarise its digest windows. Absent is
 	// none — the built-in body. It never decides whether a digest is sent.
 	DigestInvestigatorID *uuid.UUID `json:"digest_investigator_id,omitempty"`
+	// DigestDelivery is `digest_delivery` (migration 00113, ADR 0058): how each digest
+	// window is posted — `thread_reply`, one conversation per channel with a reply per
+	// window, or `new_message`, every window its own top-level message. Always
+	// present, for `subject_kinds`' reason: the column is NOT NULL with a default, so
+	// `thread_reply` is an answer rather than an absence. A policy with no window
+	// reports `thread_reply`.
+	DigestDelivery string `json:"digest_delivery"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -407,6 +414,11 @@ type CreatePolicyRequest struct {
 	// windows (migration 00102). Requires `digest_window_seconds`; the cross-field rule
 	// is `domain.Policy.Validate`'s.
 	DigestInvestigatorID *uuid.UUID `json:"digest_investigator_id,omitempty"`
+	// DigestDelivery says how each digest window is posted (migration 00113). OPTIONAL:
+	// omitting it is `thread_reply`, what every payload written before 00113 means.
+	// `new_message` requires `digest_window_seconds`; that cross-field rule is
+	// `domain.Policy.Validate`'s, and the tag carries the vocabulary only.
+	DigestDelivery *string `json:"digest_delivery,omitempty" validate:"omitempty,oneof=thread_reply new_message"`
 }
 
 // UpdatePolicyRequest is the partial update.
@@ -437,6 +449,11 @@ type UpdatePolicyRequest struct {
 	// DigestInvestigatorID is nullable for the template's reason: `null` CLEARS it and
 	// puts the policy's digest back on the built-in body (migration 00102).
 	DigestInvestigatorID *NullableUUID `json:"digest_investigator_id,omitempty"`
+	// DigestDelivery is NOT nullable, for `subject_kinds`' reason below: the column is
+	// NOT NULL (00113), so `thread_reply` — not `null` — is how an operator puts the
+	// replies back, and absent leaves it alone. A patch that clears
+	// `digest_window_seconds` and omits this resets it to `thread_reply`.
+	DigestDelivery *string `json:"digest_delivery,omitempty" validate:"omitempty,oneof=thread_reply new_message"`
 
 	// SubjectKinds is the ONE new field on this request that is NOT nullable, and
 	// the asymmetry is the column's rather than an oversight. `subject_kinds` is
@@ -466,6 +483,7 @@ func (r UpdatePolicyRequest) IsEmpty() bool {
 	return r.Name == nil && r.Priority == nil && r.Enabled == nil &&
 		r.Matchers == nil && r.Reasons == nil && r.ChannelIDs == nil &&
 		r.TemplateID == nil && r.DigestInvestigatorID == nil &&
+		r.DigestDelivery == nil &&
 		!r.Throttle.Set &&
 		!r.DigestWindowSeconds.Set && !r.DigestFloor.Set &&
 		r.SubjectKinds == nil &&

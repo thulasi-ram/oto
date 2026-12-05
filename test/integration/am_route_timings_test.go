@@ -408,8 +408,8 @@ func TestEveryMigrationDownTo00028IsReversible(t *testing.T) {
 	if err != nil {
 		t.Fatalf("latest: %v", err)
 	}
-	if latest != 112 {
-		t.Fatalf("latest migration is %d, want 112 — this test pins the number so that a "+
+	if latest != 113 {
+		t.Fatalf("latest migration is %d, want 113 — this test pins the number so that a "+
 			"second migration claiming the same version is caught here. ⛔ Bumping this number "+
 			"is HALF the change: the new migration's Down needs an assertion below, or the pin "+
 			"is the only thing the new migration got and this test quietly shrank", latest)
@@ -1633,6 +1633,42 @@ func TestEveryMigrationDownTo00028IsReversible(t *testing.T) {
 	// accepts a kind the release below it cannot interpret. No column reading can
 	// see that, and it is the half most likely to be forgotten because nothing
 	// references it.
+	// ⭐ 00113 LETS A DIGEST WINDOW BE ITS OWN MESSAGE (ADR 0058): one NOT NULL column on
+	// `notification_policies` with a default, and the CHECK that holds its vocabulary. The
+	// default and the nullability are read here because they are the expand/contract half:
+	// release N-1 writes rows without the column, and every one of them must come out as
+	// `thread_reply`, the one way a digest was posted before. The Down drops both.
+	if n := countColumns("notification_policies", "digest_delivery"); n != 1 {
+		t.Fatalf("00113's column does not exist at migration 113")
+	}
+	if nullable := columnNullability("notification_policies", "digest_delivery"); nullable != "NO" {
+		t.Fatalf("notification_policies.digest_delivery is is_nullable=%q at migration 113, want NO", nullable)
+	}
+	var deliveryDefault string
+	if err := env.pool.QueryRow(env.ctx,
+		`SELECT coalesce(column_default, '') FROM information_schema.columns
+		  WHERE table_name::text = 'notification_policies' AND column_name::text = 'digest_delivery'`).
+		Scan(&deliveryDefault); err != nil {
+		t.Fatalf("introspect notification_policies.digest_delivery default: %v", err)
+	}
+	if !strings.Contains(deliveryDefault, "'thread_reply'") {
+		t.Fatalf("notification_policies.digest_delivery defaults to %q, want 'thread_reply' — a row "+
+			"release N-1 writes must keep replying in the policy's thread", deliveryDefault)
+	}
+	if def := constraintDef("policies_digest_delivery_ck", "notification_policies"); !strings.Contains(def, "'new_message'") ||
+		!strings.Contains(def, "'thread_reply'") {
+		t.Fatalf("policies_digest_delivery_ck does not admit exactly the two deliveries: %s", def)
+	}
+	if c := columnComment("notification_policies", "digest_delivery"); !strings.Contains(c, "ADR 0058") {
+		t.Fatalf("notification_policies.digest_delivery's comment does not name its ADR: %s", c)
+	}
+	down(113)
+	if n := countColumns("notification_policies", "digest_delivery"); n != 0 {
+		t.Fatalf("00113's column survived its Down")
+	}
+	if n := countConstraints("policies_digest_delivery_ck"); n != 0 {
+		t.Fatalf("00113's CHECK survived its Down")
+	}
 	// ⭐ 00112 LETS A DIGEST NAME THE ALERTS IT COUNTED (ADR 0057): one nullable JSONB column on
 	// `notifications` and the CHECK that keeps it on digest rows. Its Down drops both; the column
 	// and the constraint are counted separately because a Down that dropped the column leaves no

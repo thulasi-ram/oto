@@ -11669,9 +11669,24 @@ components:
         Per-subject throttle. A throttled notification is **recorded as suppressed with a reason**, never
         silently dropped.
 
+    DigestDelivery:
+      type: string
+      enum: [thread_reply, new_message]
+      default: thread_reply
+      description: |
+        How each window of a policy's digest is posted (migration `00113`, ADR 0058).
+
+        - `thread_reply` *(default)* — the first window opens the policy's conversation in each
+          channel, and every later window is a reply in that thread.
+        - `new_message` — every window is its own top-level message in the channel, with no thread.
+          Use it for a long window whose replies would otherwise sit days deep in one thread.
+
+        Neither ever amends a posted digest or broadcasts a reply. It decides where a window lands,
+        never whether it is sent: the floor alone decides that.
+
     PolicyDTO:
       type: object
-      required: [id, name, priority, enabled, matchers, reasons, channel_ids, subject_kinds, created_at, updated_at]
+      required: [id, name, priority, enabled, matchers, reasons, channel_ids, subject_kinds, digest_delivery, created_at, updated_at]
       properties:
         id:
           $ref: '#/components/schemas/Uuid'
@@ -11880,6 +11895,12 @@ components:
             has ended with a Finding when the window closes, the digest carries that Finding as its body,
             and otherwise the digest is sent on time with the built-in body. **A digest never waits for an
             Investigation**, is never re-sent with a later Finding, and is sent or not on its floor alone.
+        digest_delivery:
+          allOf:
+            - $ref: '#/components/schemas/DigestDelivery'
+          description: |
+            How each digest window is posted. Always present; a policy with no digest window reports
+            `thread_reply`, the default.
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -14713,6 +14734,12 @@ components:
             Ask this org's Investigator to summarise each digest window: its Finding becomes the digest's
             body when it is ready as the window closes, and the digest never waits for it. Requires
             `digest_window_seconds` (a `422` with code `incomplete` otherwise).
+        digest_delivery:
+          allOf:
+            - $ref: '#/components/schemas/DigestDelivery'
+          description: |
+            How each digest window is posted. Optional; omitting it is `thread_reply`. `new_message`
+            requires `digest_window_seconds` (a `422` with code `incomplete` otherwise).
       description: Create a routing policy. Use the preview endpoint to see what it would do before saving.
 
     UpdatePolicyRequest:
@@ -14788,6 +14815,14 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Uuid'
             - type: "null"
+        digest_delivery:
+          allOf:
+            - $ref: '#/components/schemas/DigestDelivery'
+          description: |
+            Not nullable: `thread_reply` is how a policy goes back to replies; omitting the key leaves it
+            alone — except that a patch clearing `digest_window_seconds` (an explicit `null`) without
+            naming this field resets it to `thread_reply`. `new_message` on a policy left with no window
+            is a `422` with code `incomplete`.
         subject_kinds:
           type: array
           maxItems: 4

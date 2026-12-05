@@ -54,6 +54,7 @@ import {
 } from "~/api/endpoints";
 import {
   CreatePolicyRequestSchema,
+  DigestDeliverySchema,
   MatcherDTOSchema,
   NotificationReasonSchema,
   ThrottleDTOSchema,
@@ -75,6 +76,7 @@ import type {
   ChannelConnection,
   ChannelTypeDescriptor,
   CreatePolicyRequest,
+  DigestDelivery,
   Matcher,
   NotificationReason,
   NotificationSuppressedReason,
@@ -245,6 +247,22 @@ const COUNT_MIN_RANGE = rangeOf(CreatePolicyRequestSchema, "count_min");
 const COUNT_WINDOW_RANGE = rangeOf(CreatePolicyRequestSchema, "count_window_seconds");
 const DIGEST_WINDOW_RANGE = rangeOf(CreatePolicyRequestSchema, "digest_window_seconds");
 const DIGEST_FLOOR_RANGE = rangeOf(CreatePolicyRequestSchema, "digest_floor");
+
+/**
+ * The two ways a digest window is posted (ADR 0058), read off the generated
+ * schema so a third value cannot arrive without this list knowing.
+ */
+const DIGEST_DELIVERIES: readonly DigestDelivery[] = DigestDeliverySchema.options;
+const DIGEST_DELIVERY_LABEL: Record<DigestDelivery, string> = {
+  thread_reply: "As a reply in one thread",
+  new_message: "As a new message",
+};
+const DIGEST_DELIVERY_HELP: Record<DigestDelivery, string> = {
+  thread_reply:
+    "The first window starts a thread in each channel and every later window is a reply in it.",
+  new_message:
+    "Every window is its own message in the channel, so none of them sits inside a thread.",
+};
 const THROTTLE_MAX_RANGE = rangeOf(ThrottleDTOSchema, "max");
 const THROTTLE_WINDOW_RANGE = rangeOf(ThrottleDTOSchema, "window_seconds");
 
@@ -330,6 +348,11 @@ interface PolicyForm {
   readonly count_window_seconds: number | null;
   readonly digest_window_seconds: number | null;
   readonly digest_floor: number | null;
+  /**
+   * How each digest window is posted. Never `null`: the column has a default,
+   * `thread_reply`, and that is what a policy with no window holds.
+   */
+  readonly digest_delivery: DigestDelivery;
 }
 
 function toCreatePolicyRequest(form: PolicyForm): CreatePolicyRequest {
@@ -364,6 +387,10 @@ function toCreatePolicyRequest(form: PolicyForm): CreatePolicyRequest {
       ? {}
       : { digest_window_seconds: form.digest_window_seconds }),
     ...(form.digest_floor === null ? {} : { digest_floor: form.digest_floor }),
+    // Sent only with a window. Without one the server resets it to `thread_reply`
+    // and refuses `new_message`, so there is nothing for this key to say — and on a
+    // PATCH that clears the window, omitting it is what asks for that reset.
+    ...(form.digest_window_seconds === null ? {} : { digest_delivery: form.digest_delivery }),
   };
 }
 
@@ -446,6 +473,7 @@ const PolicyFormSchema = v.pipe(
     count_window_seconds: optionalWhole(COUNT_WINDOW_RANGE, "The count window"),
     digest_window_seconds: optionalWhole(DIGEST_WINDOW_RANGE, "The digest window"),
     digest_floor: optionalWhole(DIGEST_FLOOR_RANGE, "The digest floor"),
+    digest_delivery: DigestDeliverySchema,
   }),
 
   /*
@@ -550,6 +578,13 @@ const PolicyFormSchema = v.pipe(
         `A policy with a digest window must be about the “${SUBJECT_LABEL[DIGEST_KIND]}” altitude, or about every altitude: its digests are minted there, so a binding that omits it routes none of them.`,
     ),
     ["subject_kinds"],
+  ),
+  v.forward(
+    v.check(
+      (f) => f.digest_window_seconds !== null || f.digest_delivery === "thread_reply",
+      "A new message per window needs a digest window: it says how each window is posted.",
+    ),
+    ["digest_delivery"],
   ),
   v.forward(
     v.check(
@@ -866,6 +901,7 @@ const PolicyRow: Component<{
                 <Show when={p().digest_floor}>
                   {(floor) => <> if at least {floor()} firings opened</>}
                 </Show>
+                {p().digest_delivery === "new_message" ? ", each as a new message" : ", as replies in one thread"}
               </p>
             )}
           </Show>
@@ -910,6 +946,7 @@ const PolicyDialog: Component<{
   const [countWindow, setCountWindow] = createSignal<number | null>(null);
   const [digestWindow, setDigestWindow] = createSignal<number | null>(null);
   const [digestFloor, setDigestFloor] = createSignal<number | null>(null);
+  const [digestDelivery, setDigestDelivery] = createSignal<DigestDelivery>("thread_reply");
   // "new" opens the create flow; a Channel opens it pre-filled for editing.
   const [channelDialog, setChannelDialog] = createSignal<Channel | "new" | null>(null);
   const [seeded, setSeeded] = createSignal(false);
@@ -946,6 +983,7 @@ const PolicyDialog: Component<{
         setCountWindow(p.count_window_seconds ?? null);
         setDigestWindow(p.digest_window_seconds ?? null);
         setDigestFloor(p.digest_floor ?? null);
+        setDigestDelivery(p.digest_delivery);
       } else {
         setName("");
         setPriority(100);
@@ -967,6 +1005,7 @@ const PolicyDialog: Component<{
         setCountWindow(null);
         setDigestWindow(null);
         setDigestFloor(null);
+        setDigestDelivery("thread_reply");
       }
     }
   });
@@ -996,6 +1035,7 @@ const PolicyDialog: Component<{
     count_window_seconds: countWindow(),
     digest_window_seconds: digestWindow(),
     digest_floor: digestFloor(),
+    digest_delivery: digestDelivery(),
   });
 
   /**
@@ -1330,7 +1370,10 @@ const PolicyDialog: Component<{
               onToggle={(on) => {
                 setTouched(true);
                 setDigestWindow(on ? DIGEST_WINDOW_RANGE.min : null);
-                if (!on) setDigestFloor(null);
+                if (!on) {
+                  setDigestFloor(null);
+                  setDigestDelivery("thread_reply");
+                }
                 // The digest is minted at its own altitude and routed by its own
                 // fact, and a policy missing either sends nothing while looking
                 // configured. Both are added here rather than left as two refusals.
@@ -1369,6 +1412,36 @@ const PolicyDialog: Component<{
                   setDigestFloor(null);
                 }}
               />
+              <div class={FIELD}>
+                <ToggleGroup
+                  showLegend
+                  legend="Post each window"
+                  value={digestDelivery()}
+                  onChange={(next: string | null) => {
+                    // A single-choice group can be pressed off; there is no third
+                    // answer, so pressing the lit chip again keeps it.
+                    if (next === null) return;
+                    setTouched(true);
+                    setDigestDelivery(next as DigestDelivery);
+                  }}
+                >
+                  <For each={DIGEST_DELIVERIES}>
+                    {(d) => (
+                      <ToggleGroupItem value={d} title={DIGEST_DELIVERY_HELP[d]}>
+                        {DIGEST_DELIVERY_LABEL[d]}
+                      </ToggleGroupItem>
+                    )}
+                  </For>
+                </ToggleGroup>
+                <p class="text-meta text-ink-subtle">{DIGEST_DELIVERY_HELP[digestDelivery()]}</p>
+                <Show when={localError("digest_delivery") ?? violations().get("digest_delivery")}>
+                  {(msg) => (
+                    <p class="text-meta font-medium text-ink" role="alert">
+                      {msg()}
+                    </p>
+                  )}
+                </Show>
+              </div>
             </ConditionBlock>
           </div>
         </fieldset>

@@ -345,18 +345,27 @@ func (d *digestDeliveries) LastRootHash(
 	return "", nil
 }
 
-// digestThreads must never be reached by these tests: the destination is a generic
-// webhook, which can neither thread nor amend, so `needsThread` is false and every
-// digest is a standalone `post_root`. A conversation per policy per channel is a
-// property of `threadSubjectOf`, which is asserted where the thread is real.
-type digestThreads struct{ ensured int }
+// digestThreads is never reached by the tick tests in this file: the destination is a
+// generic webhook, which can neither thread nor amend, so `needsThread` is false and
+// every digest is a standalone `post_root`. A conversation per policy per channel is a
+// property of `threadSubjectOf`, which is asserted where the thread is real. The
+// delivery tests (digest_delivery_test.go) swap in a Slack destination, and
+// `rootLanded` is the policy's conversation already having its first window's card.
+type digestThreads struct {
+	ensured    int
+	rootLanded bool
+}
 
 func (t *digestThreads) Ensure(
 	_ context.Context, _ db.TenantScope, _ uuid.UUID, _ domain.SubjectKind,
 	subjectID uuid.UUID, _ time.Time,
 ) (domain.Thread, error) {
 	t.ensured++
-	return domain.Thread{ID: uuid.New(), SubjectID: subjectID}, nil
+	th := domain.Thread{ID: uuid.New(), SubjectKind: domain.SubjectDigest, SubjectID: subjectID}
+	if t.rootLanded {
+		th.ProviderConversationID, th.ProviderThreadID = "C0DIGEST", "1764836400.000100"
+	}
+	return th, nil
 }
 
 func (t *digestThreads) Get(

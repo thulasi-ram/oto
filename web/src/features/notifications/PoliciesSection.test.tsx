@@ -608,6 +608,58 @@ describe("the thresholds and windows", () => {
     expect(sent.reasons).toContain("digest");
   });
 
+  it("⛔ replies in one thread by default, and posts a new message per window when asked", async () => {
+    const net = mount();
+    const editor = await openEditor();
+
+    fireEvent.click(editor.getByLabelText(DIGEST));
+    await until(() => expect(editor.getByLabelText("Every (seconds)")).toBeTruthy());
+    const replies = editor.getByRole("button", { name: "As a reply in one thread" });
+    expect(replies.getAttribute("aria-pressed"), "the default is not shown as chosen").toBe("true");
+
+    fireEvent.click(editor.getByRole("button", { name: "As a new message" }));
+    fireEvent.click(editor.getByRole("button", { name: "Save" }));
+
+    await until(() => expect(net.to(EDIT_PATH)).toHaveLength(1));
+    const sent = net.to(EDIT_PATH)[0]?.body as Record<string, unknown>;
+    // ADR 0058: the operator's choice reaches the wire as the contract spells it.
+    expect(sent.digest_delivery).toBe("new_message");
+    const parsed = v.safeParse(UpdatePolicyRequestSchema, sent);
+    expect(parsed.success, JSON.stringify(parsed.issues?.map((i) => i.message))).toBe(true);
+  });
+
+  it("⛔ omits the delivery when the digest is turned off, so the server puts replies back", async () => {
+    const digesting = policy({
+      reasons: ["fired", "digest"],
+      digest_window_seconds: 21600,
+      digest_delivery: "new_message",
+    });
+    const net = stubFetch({
+      "GET /api/v1/notification-policies": list([digesting]),
+      "GET /api/v1/channels": list([channel()]),
+      "GET /api/v1/alerts": list([alert()]),
+      "GET /api/v1/labels": { json: { data: [], meta: { request_id: "r" } } },
+      [`PATCH ${EDIT_PATH}`]: () => ({ json: item(digesting) }),
+    });
+    renderScreen(() => <PoliciesSection />);
+    const editor = await openEditor();
+
+    expect(
+      editor.getByRole("button", { name: "As a new message" }).getAttribute("aria-pressed"),
+      "the stored delivery is not shown",
+    ).toBe("true");
+
+    fireEvent.click(editor.getByLabelText(DIGEST));
+    fireEvent.click(editor.getByRole("button", { name: "Save" }));
+    await until(() => expect(net.to(EDIT_PATH)).toHaveLength(1));
+
+    // `new_message` without a window is a 422; a PATCH that clears the window and
+    // does not name the delivery resets it to `thread_reply` on the server.
+    const sent = net.to(EDIT_PATH)[0]?.body as Record<string, unknown>;
+    expect(sent.digest_window_seconds).toBeNull();
+    expect(Object.hasOwn(sent, "digest_delivery"), "a delivery was sent without a window").toBe(false);
+  });
+
   it("⛔ patches an explicit null to turn a condition off", async () => {
     const withThrottle = policy({ throttle: { max: 5, window_seconds: 3600 } });
     const net = stubFetch({

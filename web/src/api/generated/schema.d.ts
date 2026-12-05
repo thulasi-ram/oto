@@ -6286,6 +6286,20 @@ export interface components {
             window_seconds: number;
         };
         /**
+         * @description How each window of a policy's digest is posted (migration `00113`, ADR 0058).
+         *
+         *     - `thread_reply` *(default)* — the first window opens the policy's conversation in each
+         *       channel, and every later window is a reply in that thread.
+         *     - `new_message` — every window is its own top-level message in the channel, with no thread.
+         *       Use it for a long window whose replies would otherwise sit days deep in one thread.
+         *
+         *     Neither ever amends a posted digest or broadcasts a reply. It decides where a window lands,
+         *     never whether it is sent: the floor alone decides that.
+         * @default thread_reply
+         * @enum {string}
+         */
+        DigestDelivery: "thread_reply" | "new_message";
+        /**
          * @description matchers → channels → reasons. A policy decides **whether** and **where**, never how a message
          *     is rendered.
          */
@@ -6461,6 +6475,11 @@ export interface components {
              *     Investigation**, is never re-sent with a later Finding, and is sent or not on its floor alone.
              */
             digest_investigator_id?: components["schemas"]["Uuid"];
+            /**
+             * @description How each digest window is posted. Always present; a policy with no digest window reports
+             *     `thread_reply`, the default.
+             */
+            digest_delivery: components["schemas"]["DigestDelivery"];
             created_at: components["schemas"]["Timestamp"];
             updated_at: components["schemas"]["Timestamp"];
         };
@@ -8284,6 +8303,11 @@ export interface components {
              *     `digest_window_seconds` (a `422` with code `incomplete` otherwise).
              */
             digest_investigator_id?: components["schemas"]["Uuid"];
+            /**
+             * @description How each digest window is posted. Optional; omitting it is `thread_reply`. `new_message`
+             *     requires `digest_window_seconds` (a `422` with code `incomplete` otherwise).
+             */
+            digest_delivery?: components["schemas"]["DigestDelivery"];
         };
         /** @description Partial update; every field is optional and only the supplied ones change. */
         UpdatePolicyRequest: {
@@ -8321,6 +8345,13 @@ export interface components {
              *     is a `422`.
              */
             digest_investigator_id?: components["schemas"]["Uuid"] | null;
+            /**
+             * @description Not nullable: `thread_reply` is how a policy goes back to replies; omitting the key leaves it
+             *     alone — except that a patch clearing `digest_window_seconds` (an explicit `null`) without
+             *     naming this field resets it to `thread_reply`. `new_message` on a policy left with no window
+             *     is a `422` with code `incomplete`.
+             */
+            digest_delivery?: components["schemas"]["DigestDelivery"];
             /**
              * @description THE ONE FIELD ON THIS REQUEST THAT IS NOT NULLABLE, and the asymmetry is the column's:
              *     `subject_kinds` is `NOT NULL DEFAULT '{}'`, so there is no `null` to set. **An empty array is

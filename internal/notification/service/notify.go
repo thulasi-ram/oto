@@ -63,6 +63,10 @@ type destination struct {
 	// knows whether a root card actually exists. Everything in it except
 	// ThreadExists is settled before any thread is touched.
 	input domain.PlanInput
+	// digestDelivery is the digest policy's `digest_delivery` (migration 00113, ADR
+	// 0058), set by the digest tick and read only for a digest. `new_message` is a
+	// destination that keeps no conversation for this fact: see keepsConversation.
+	digestDelivery domain.DigestDelivery
 }
 
 // OrgDefaults is the org-level tuning the §H.6 table consults, as distinct from
@@ -871,7 +875,7 @@ func (s *NotificationService) fanOut(
 		// reaches a threaded destination at all is `incidentFanOut`'s question — an
 		// Incident that is not a conversation still skips it there — so nothing in
 		// this loop has to ask it again.
-		if needsThread(d.channel) {
+		if keepsConversation(n, d) {
 			kind, subject := threadSubjectOf(n)
 			th, err := s.threads.Ensure(ctx, scope, d.channel.ID, kind, subject, now)
 			if err != nil {
@@ -915,6 +919,9 @@ func (s *NotificationService) fanOut(
 // tick. That is the design the ticket asks for and it needs no change to
 // `threads_subject_uniq`: a fresh thread every ten minutes would be a channel full of
 // one-message threads, which is the noise a digest exists to replace.
+//
+// A policy that asked for `new_message` (ADR 0058) is never asked this question: each
+// window is its own top-level message and keeps no conversation (keepsConversation).
 func threadSubjectOf(n domain.Notification) (domain.SubjectKind, uuid.UUID) {
 	// ⭐ READ OFF THE ROW, NOT DERIVED FROM A DIGEST BRANCH (migration 00064).
 	// This function used to BE the derivation — `if n.Digest() { digest, SubjectID }
@@ -927,17 +934,44 @@ func threadSubjectOf(n domain.Notification) (domain.SubjectKind, uuid.UUID) {
 	return n.ConversationKind.SubjectKind(), n.ConversationID
 }
 
-// digestModes is the whole of a digest's §H.6, and it is two lines because a digest
-// is not a transition.
+// keepsConversation reports whether this fact is posted into a conversation oto
+// remembers on this destination — whether fanOut binds it to a `channel_threads` row.
+//
+// A destination that can neither thread nor amend never does (needsThread). And a
+// digest whose policy asked for `new_message` (ADR 0058) does not either: every window
+// is a standalone top-level post, so there is no root to remember and no reply to
+// order. Its delivery carries a NULL thread exactly as a webhook's does, which
+// `deliveries_thread_ck` permits for `post_root`, and dispatch posts it without the
+// ordering gate (`DispatchService.prepare`).
+func keepsConversation(n domain.Notification, d destination) bool {
+	if n.Digest() && d.digestDelivery == domain.DigestNewMessage {
+		return false
+	}
+	return needsThread(d.channel)
+}
+
+// digestModes is the whole of a digest's §H.6, and it is short because a digest is
+// not a transition.
 //
 // The mode table in `domain/mode.go` answers "does this CHANGE surface in this
 // channel, and as an amend or a reply, and may it be broadcast" — questions with no
-// meaning for a periodic summary. A digest has exactly one rule: OPEN THE
-// CONVERSATION ONCE, THEN REPLY TO IT ONCE PER WINDOW. Never `update_root`: amending
-// the root would overwrite last window's summary with this window's, which is the one
-// thing a digest must not do, because the whole point is a readable history of
-// windows. Never `broadcast_reply`: a digest is already the batched, quiet form, and
-// surfacing every window in-channel would undo that.
+// meaning for a periodic summary. A digest has exactly one rule, and its policy says
+// which of two shapes it takes (`digest_delivery`, ADR 0058):
+//
+//   - `thread_reply`, the default: OPEN THE CONVERSATION ONCE, THEN REPLY TO IT ONCE
+//     PER WINDOW.
+//   - `new_message`: POST EVERY WINDOW AS ITS OWN MESSAGE. A long window with a reply
+//     per window keeps one thread open for days, and a reader who does not open it
+//     never sees a window after the first; this is the operator asking for each
+//     window in the channel instead.
+//
+// Neither shape ever uses `update_root` or `broadcast_reply`. Never `update_root`:
+// amending the root would overwrite last window's summary with this window's, which is
+// the one thing a digest must not do, because the whole point is a readable history of
+// windows. Never `broadcast_reply`: a broadcast is a reply that is ALSO copied into the
+// channel, so a window would be posted twice and the thread would still grow without
+// bound. An operator who wants each window in the channel asks for `new_message`, which
+// posts it once.
 //
 // A destination that can neither thread nor amend — the generic webhook — gets
 // `post_root` every time, which for it means a standalone post, and
@@ -948,8 +982,8 @@ func threadSubjectOf(n domain.Notification) (domain.SubjectKind, uuid.UUID) {
 // thread_updates, thread-exists — are all inapplicable, and every one of those columns
 // would then need a documented "not for digests" answer. The rule is smaller than its
 // exception list, so it lives with the thing it describes.
-func digestModes(c domain.Channel, rootLanded bool) []domain.Mode {
-	if !needsThread(c) || !rootLanded {
+func digestModes(d destination, rootLanded bool) []domain.Mode {
+	if d.digestDelivery == domain.DigestNewMessage || !needsThread(d.channel) || !rootLanded {
 		return []domain.Mode{domain.ModePostRoot}
 	}
 	return []domain.Mode{domain.ModeThreadReply}
@@ -970,7 +1004,7 @@ func (s *NotificationService) modesFor(
 	// A digest is not a transition, so the table has nothing to say about it. See
 	// digestModes.
 	if n.Digest() {
-		return digestModes(d.channel, rootLanded)
+		return digestModes(d, rootLanded)
 	}
 	// An Incident fact is not a transition either. See `incidentModes`.
 	if n.Incident() {

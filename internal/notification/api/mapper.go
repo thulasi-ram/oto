@@ -55,8 +55,10 @@ func policyDTO(p domain.Policy) PolicyDTO {
 		ChannelIDs:   channels,
 		TemplateID:   p.TemplateID,
 		SubjectKinds: subjects,
-		CreatedAt:    p.CreatedAt.UTC(),
-		UpdatedAt:    p.UpdatedAt.UTC(),
+		// Never empty on the wire: the domain's zero value is the column default.
+		DigestDelivery: string(p.Digest.DeliveryOrDefault()),
+		CreatedAt:      p.CreatedAt.UTC(),
+		UpdatedAt:      p.UpdatedAt.UTC(),
 	}
 	if p.Throttle.Enabled() {
 		out.Throttle = &ThrottleDTO{
@@ -257,6 +259,10 @@ func (r CreatePolicyRequest) toDraft() (domain.PolicyDraft, error) {
 		d.DigestFloor = &v
 	}
 	d.DigestInvestigatorID = r.DigestInvestigatorID
+	if r.DigestDelivery != nil {
+		v := domain.DigestDelivery(*r.DigestDelivery)
+		d.DigestDelivery = &v
+	}
 	// An absent `subject_kinds` and an empty one are the same instruction — claim
 	// every altitude — so there is no `!= nil` guard here and none is wanted: an
 	// empty slice through `toSubjectKinds` produces an empty binding, which is what
@@ -335,6 +341,11 @@ func (r UpdatePolicyRequest) toPatch() (domain.PolicyPatch, error) {
 	if r.DigestInvestigatorID != nil {
 		v := r.DigestInvestigatorID.Value
 		p.DigestInvestigatorID = &v
+	}
+	// One level of pointer, for `subject_kinds`' reason below: the column is NOT NULL.
+	if r.DigestDelivery != nil {
+		v := domain.DigestDelivery(*r.DigestDelivery)
+		p.DigestDelivery = &v
 	}
 	// One level of pointer, not two, because the column is NOT NULL: presence means
 	// "this is the new binding" and an empty array is how an operator removes one.

@@ -29,9 +29,10 @@ const digestEmoji = ":bar_chart:"
 //
 // ⭐ ONE LAYOUT FOR BOTH MODES, AND THE MODE IS DELIBERATELY NOT READ. §H.6 does not
 // apply to a digest — `notification/service.digestModes` is the whole of its mode
-// rule, and it is two lines: OPEN THE CONVERSATION ONCE, THEN REPLY TO IT ONCE PER
-// WINDOW. So the first window arrives as `post_root` and every later one as
-// `thread_reply`, and they are the SAME FACT in the same shape: window N's summary is
+// rule: OPEN THE CONVERSATION ONCE, THEN REPLY TO IT ONCE PER WINDOW — or, when the
+// policy asks for `new_message` (ADR 0058), post every window as `post_root`. So the
+// first window arrives as `post_root` and every later one as `thread_reply` or
+// `post_root`, and they are the SAME FACT in the same shape: window N's summary is
 // not a comment on window N−1's card, it is the next entry in a series. Sending the
 // later windows through `renderReply` because their mode says `thread_reply` would
 // have drawn every window after the first as a one-line `:information_source:` note,

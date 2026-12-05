@@ -350,6 +350,9 @@ export function policy(patch: Partial<Policy> = {}): Policy {
     // It is required rather than optional on the wire because "claims every
     // altitude" is an answer and not an absence, so the fixture states it.
     subject_kinds: [],
+    // The column default (migration 00113), required on the wire for the same
+    // reason: `thread_reply` is an answer, not an absence.
+    digest_delivery: "thread_reply",
     created_at: T0,
     updated_at: T0,
     ...patch,
